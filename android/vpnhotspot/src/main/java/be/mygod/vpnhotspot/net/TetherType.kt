@@ -61,7 +61,7 @@ enum class TetherType(@get:DrawableRes val icon: Int, @get:StringRes val label: 
                 if (requiresUpdate) updateRegexs()
                 ncmRegexs.isNotEmpty()
             }
-        } catch (e: RuntimeException) {
+        } catch (e: Exception) {
             Timber.w(e)
             false
         }
@@ -162,7 +162,7 @@ enum class TetherType(@get:DrawableRes val icon: Int, @get:StringRes val label: 
                         else -> NONE
                     }
                 }
-            } catch (e: RuntimeException) {
+            } catch (e: Exception) {
                 Timber.w(e)
                 NONE
             }
