@@ -52,6 +52,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -205,15 +206,18 @@ object HotspotController {
         awaitClose { app.pref.unregisterOnSharedPreferenceChangeListener(listener) }
     }
 
-    fun observeQuickState(): Flow<Snapshot> = combine(TetherStates.flow, callbackFlow {
-        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+    fun observeQuickState(): Flow<Snapshot> = combine(
+        TetherStates.flow.onStart { emit(TetherStates()) },
+        callbackFlow {
+            val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+                trySend(TetheringService.macWiredMode)
+            }
+            app.pref.registerOnSharedPreferenceChangeListener(listener)
             trySend(TetheringService.macWiredMode)
-        }
-        app.pref.registerOnSharedPreferenceChangeListener(listener)
-        trySend(TetheringService.macWiredMode)
-        awaitClose { app.pref.unregisterOnSharedPreferenceChangeListener(listener) }
-    }) { state, macWired ->
-        val types = state.tethered.mapTo(HashSet(), MacUsbMode::tetherType)
+            awaitClose { app.pref.unregisterOnSharedPreferenceChangeListener(listener) }
+        },
+    ) { state, macWired ->
+        val types = state.tethered.mapTo(HashSet(), ::safeTetherType)
         Snapshot(
             supported = true,
             macWiredMode = macWired,
@@ -685,14 +689,14 @@ object HotspotController {
             }.orEmpty()
             InterfaceSnapshot(
                 name = iface,
-                type = tetherTypeName(MacUsbMode.tetherType(iface)),
+                type = tetherTypeName(safeTetherType(iface)),
                 managed = iface in managed && iface !in inactive,
                 monitored = iface in monitored,
                 inactive = iface in inactive || iface !in tetherStates.tethered,
                 addresses = addresses,
             )
         }
-        val tetheredTypes = tetherStates.tethered.mapTo(HashSet(), MacUsbMode::tetherType)
+        val tetheredTypes = tetherStates.tethered.mapTo(HashSet(), ::safeTetherType)
         val clients = buildClientSnapshots(tetherStates.tethered)
         val activeClientCount = clients.count { it.active }
         _snapshot.value = Snapshot(
@@ -727,6 +731,13 @@ object HotspotController {
             clients = clients,
             activeClientCount = activeClientCount,
         )
+    }
+
+    private fun safeTetherType(iface: String) = try {
+        MacUsbMode.tetherType(iface)
+    } catch (e: Exception) {
+        Timber.w(e)
+        TetherType.NONE
     }
 
     private fun canShareWithMac(types: Set<TetherType>) =

@@ -87,11 +87,15 @@ class HotspotPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAw
                 quickStateCollectJob?.cancel()
                 quickStateCollectJob = scope.launch {
                     try {
-                        HotspotController.observeQuickState().collect { events.success(it.toMap()) }
+                        HotspotController.observeQuickState().collect { snapshot ->
+                            val map = snapshot.toMap()
+                            mainHandler.post { events.success(map) }
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        events.error("hotspot_quick_state", e.readableMessage, null)
+                        val message = e.readableMessage
+                        mainHandler.post { events.error("hotspot_quick_state", message, null) }
                     }
                 }
             }
