@@ -61,6 +61,10 @@ class _FakeHotspotHost implements HotspotHost {
     _stateController.add(value);
   }
 
+  void emitError(Object error) {
+    _stateController.addError(error);
+  }
+
   void close() {
     unawaited(_stateController.close());
     unawaited(_autoMatchController.close());
@@ -268,6 +272,142 @@ void main() {
     expect(tester.widget<DashboardSwitchRow>(mac).value, isTrue);
     expect(tester.widget<DashboardSwitchRow>(usb).onChanged, isNull);
   });
+
+  testWidgets('dashboard keeps hotspot switches enabled across remounts', (
+    tester,
+  ) async {
+    final host = _FakeHotspotHost(supported: true);
+    await pumpHotspot(tester, host, child: const HotspotCard());
+
+    host.emit(
+      const HotspotSnapshot(
+        supported: true,
+        systemHotspotActive: true,
+        ncmSupported: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const TestApp(locale: Locale('en'), child: SizedBox.shrink()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const TestApp(locale: Locale('en'), child: HotspotCard()),
+      ),
+    );
+    await tester.pump();
+
+    final wifi = find.widgetWithText(DashboardSwitchRow, 'Wi-Fi hotspot');
+    final mac = find.widgetWithText(DashboardSwitchRow, 'Mac USB sharing');
+    expect(tester.widget<DashboardSwitchRow>(wifi).onChanged, isNotNull);
+    expect(tester.widget<DashboardSwitchRow>(wifi).value, isTrue);
+
+    host.emit(
+      const HotspotSnapshot(
+        supported: true,
+        ncmSupported: true,
+        ncmTetheringActive: true,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<DashboardSwitchRow>(mac).value, isTrue);
+  });
+
+  testWidgets(
+    'dashboard recovers from quick state stream errors without disabling',
+    (tester) async {
+      final host = _FakeHotspotHost(supported: true);
+      await pumpHotspot(tester, host, child: const HotspotCard());
+
+      host.emit(
+        const HotspotSnapshot(
+          supported: true,
+          systemHotspotActive: true,
+          ncmSupported: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      host.emitError(
+        PlatformException(code: 'hotspot_quick_state', message: 'error'),
+      );
+      await tester.pump();
+
+      final wifi = find.widgetWithText(DashboardSwitchRow, 'Wi-Fi hotspot');
+      final usb = find.widgetWithText(DashboardSwitchRow, 'USB tethering');
+      expect(tester.widget<DashboardSwitchRow>(wifi).onChanged, isNotNull);
+      expect(tester.widget<DashboardSwitchRow>(wifi).value, isTrue);
+
+      await tester.pump(const Duration(seconds: 1));
+      host.emit(
+        const HotspotSnapshot(
+          supported: true,
+          usbTetheringActive: true,
+          ncmSupported: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.widget<DashboardSwitchRow>(wifi).value, isFalse);
+      expect(tester.widget<DashboardSwitchRow>(usb).value, isTrue);
+    },
+  );
+
+  testWidgets('overlapping HotspotCard mounts keep receiving live updates', (
+    tester,
+  ) async {
+      final host = _FakeHotspotHost(supported: true);
+      await pumpHotspot(
+        tester,
+        host,
+        child: const Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            HotspotCard(key: ValueKey('first')),
+            HotspotCard(key: ValueKey('second')),
+          ],
+        ),
+      );
+
+      host.emit(
+        const HotspotSnapshot(
+          supported: true,
+          systemHotspotActive: true,
+          ncmSupported: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const TestApp(
+            locale: Locale('en'),
+            child: HotspotCard(key: ValueKey('second')),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      host.emit(
+        const HotspotSnapshot(
+          supported: true,
+          usbTetheringActive: true,
+          ncmSupported: true,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final usb = find.widgetWithText(DashboardSwitchRow, 'USB tethering');
+      expect(tester.widget<DashboardSwitchRow>(usb).value, isTrue);
+    },
+  );
 
   testWidgets('shows unsupported status when platform is not Android', (
     tester,

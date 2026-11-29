@@ -43,6 +43,7 @@ class HotspotPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAw
 
     private var stateCollectJob: Job? = null
     private var quickStateCollectJob: Job? = null
+    private var quickStateSink: EventChannel.EventSink? = null
     private var autoMatchCollectJob: Job? = null
     private var pendingPermissionAction: Pair<Int, (Boolean) -> Unit>? = null
 
@@ -85,22 +86,28 @@ class HotspotPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAw
         quickStateEventChannel.setStreamHandler(object : EventChannel.StreamHandler {
             override fun onListen(arguments: Any?, events: EventChannel.EventSink) {
                 quickStateCollectJob?.cancel()
+                quickStateSink = events
                 quickStateCollectJob = scope.launch {
                     try {
                         HotspotController.observeQuickState().collect { snapshot ->
                             val map = snapshot.toMap()
-                            mainHandler.post { events.success(map) }
+                            mainHandler.post {
+                                if (quickStateSink === events) events.success(map)
+                            }
                         }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
                         val message = e.readableMessage
-                        mainHandler.post { events.error("hotspot_quick_state", message, null) }
+                        mainHandler.post {
+                            if (quickStateSink === events) events.error("hotspot_quick_state", message, null)
+                        }
                     }
                 }
             }
 
             override fun onCancel(arguments: Any?) {
+                quickStateSink = null
                 quickStateCollectJob?.cancel()
                 quickStateCollectJob = null
             }
@@ -139,6 +146,7 @@ class HotspotPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ActivityAw
         }
         autoMatchCollectJob?.cancel()
         autoMatchCollectJob = null
+        quickStateSink = null
         quickStateCollectJob?.cancel()
         quickStateCollectJob = null
         detachFromActivity()

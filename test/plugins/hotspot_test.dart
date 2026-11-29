@@ -11,6 +11,7 @@ class _FakeHotspotHost implements HotspotHost {
   final bool supported;
   final calls = <String>[];
   HotspotSnapshot state = const HotspotSnapshot(supported: true);
+  Stream<HotspotSnapshot>? quickStateStream;
   final stateController = StreamController<HotspotSnapshot>.broadcast();
   final autoMatchController = StreamController<bool>.broadcast();
 
@@ -29,7 +30,8 @@ class _FakeHotspotHost implements HotspotHost {
   }
 
   @override
-  Stream<HotspotSnapshot> watchState() => stateController.stream;
+  Stream<HotspotSnapshot> watchState() =>
+      quickStateStream ?? stateController.stream;
 
   @override
   Stream<bool> watchAutoMatchCountryCode() => autoMatchController.stream;
@@ -355,4 +357,51 @@ void main() {
       'openSystemTetheringSettings',
     ]);
   });
+
+  test(
+    'HotspotManager shares quick state stream and caches last snapshot',
+    () async {
+      var listens = 0;
+      var cancels = 0;
+      final controller = StreamController<HotspotSnapshot>.broadcast(
+        onListen: () => listens++,
+        onCancel: () => cancels++,
+      );
+      addTearDown(controller.close);
+      final fake = _FakeHotspotHost()..quickStateStream = controller.stream;
+      hotspotManager.resetForTesting(fake);
+
+      expect(hotspotManager.lastQuickSnapshot, isNull);
+      final firstEvents = <HotspotSnapshot>[];
+      final secondEvents = <HotspotSnapshot>[];
+      final first = hotspotManager.watchQuickState().listen(firstEvents.add);
+      final second = hotspotManager.watchQuickState().listen(secondEvents.add);
+      expect(listens, 1);
+
+      const active = HotspotSnapshot(
+        supported: true,
+        systemHotspotActive: true,
+      );
+      controller.add(active);
+      await Future<void>.delayed(Duration.zero);
+      expect(hotspotManager.lastQuickSnapshot, active);
+      expect(firstEvents, [active]);
+      expect(secondEvents, [active]);
+
+      await first.cancel();
+      expect(cancels, 0);
+
+      const updated = HotspotSnapshot(
+        supported: true,
+        usbTetheringActive: true,
+      );
+      controller.add(updated);
+      await Future<void>.delayed(Duration.zero);
+      expect(hotspotManager.lastQuickSnapshot, updated);
+      expect(secondEvents, [active, updated]);
+
+      await second.cancel();
+      expect(cancels, 1);
+    },
+  );
 }

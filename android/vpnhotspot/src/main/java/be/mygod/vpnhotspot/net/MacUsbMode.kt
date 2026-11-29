@@ -34,7 +34,7 @@ internal object MacUsbMode {
 
     fun tetherType(iface: String): TetherType {
         val systemType = TetherType.ofInterface(iface)
-        return if (systemType == TetherType.USB && active && ncmGadgetActive) TetherType.NCM else systemType
+        return if (systemType == TetherType.USB && (active || hasOverride) && ncmGadgetActive) TetherType.NCM else systemType
     }
 
     @RequiresApi(30)

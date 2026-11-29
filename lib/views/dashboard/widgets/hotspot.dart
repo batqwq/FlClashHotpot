@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:fl_clash/common/common.dart';
 import 'package:fl_clash/plugins/hotspot.dart';
 import 'package:fl_clash/ui/icons/icons.dart';
@@ -15,9 +17,69 @@ class HotspotCard extends StatefulWidget {
   State<HotspotCard> createState() => _HotspotCardState();
 }
 
-class _HotspotCardState extends State<HotspotCard> {
-  late final _state = hotspotManager.watchQuickState();
+class _HotspotCardState extends State<HotspotCard> with WidgetsBindingObserver {
+  StreamSubscription<HotspotSnapshot>? _subscription;
+  Timer? _retryTimer;
+  HotspotSnapshot? _snapshot = hotspotManager.lastQuickSnapshot;
   var _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _subscribe();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _retryTimer?.cancel();
+    unawaited(_subscription?.cancel());
+    _subscription = null;
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        (_subscription == null || _snapshot == null)) {
+      _subscribe();
+    }
+  }
+
+  void _subscribe() {
+    if (!hotspotManager.isSupported) {
+      return;
+    }
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    unawaited(_subscription?.cancel());
+    _subscription = hotspotManager.watchQuickState().listen(
+      (snapshot) {
+        if (!mounted || _snapshot == snapshot) {
+          return;
+        }
+        setState(() => _snapshot = snapshot);
+      },
+      onError: (Object _) => _scheduleRetry(),
+      onDone: _scheduleRetry,
+    );
+  }
+
+  void _scheduleRetry() {
+    unawaited(_subscription?.cancel());
+    _subscription = null;
+    if (!mounted ||
+        !hotspotManager.isSupported ||
+        _retryTimer?.isActive == true) {
+      return;
+    }
+    _retryTimer = Timer(const Duration(seconds: 1), () {
+      if (mounted) {
+        _subscribe();
+      }
+    });
+  }
 
   Future<void> _runAction(Future<void> Function() action) async {
     if (_busy) return;
@@ -43,6 +105,31 @@ class _HotspotCardState extends State<HotspotCard> {
       pushNestedPage<void>(context, const HotspotView());
     }
 
+    final snapshot = _snapshot;
+    final ready = snapshot?.supported == true && !_busy;
+    final wifi = snapshot?.systemHotspotActive ?? false;
+    final usb = snapshot?.usbTetheringActive ?? false;
+    final mac =
+        snapshot?.macWiredMode == true ||
+        snapshot?.ncmTetheringActive == true;
+    final macSupported = snapshot?.ncmSupported ?? false;
+    Widget toggle({
+      required Glyph glyph,
+      required String title,
+      required bool value,
+      required bool enabled,
+      required Future<void> Function(bool) action,
+    }) => DashboardSwitchRow(
+      glyph: glyph,
+      title: title,
+      value: value,
+      onChanged: enabled ? (value) => _runAction(() => action(value)) : null,
+      onTap: enabled ? () => _runAction(() => action(!value)) : null,
+      iconSize: 32,
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      radius: AppCorner.md,
+    );
+
     return DashboardCard(
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -64,76 +151,41 @@ class _HotspotCardState extends State<HotspotCard> {
               ),
             ),
           ),
-          StreamBuilder<HotspotSnapshot>(
-            stream: _state,
-            builder: (context, event) {
-              final snapshot = event.data;
-              final ready =
-                  !event.hasError && snapshot?.supported == true && !_busy;
-              final wifi = snapshot?.systemHotspotActive ?? false;
-              final usb = snapshot?.usbTetheringActive ?? false;
-              final mac =
-                  snapshot?.macWiredMode == true ||
-                  snapshot?.ncmTetheringActive == true;
-              final macSupported = snapshot?.ncmSupported ?? false;
-              Widget toggle({
-                required Glyph glyph,
-                required String title,
-                required bool value,
-                required bool enabled,
-                required Future<void> Function(bool) action,
-              }) => DashboardSwitchRow(
-                glyph: glyph,
-                title: title,
-                value: value,
-                onChanged: enabled
-                    ? (value) => _runAction(() => action(value))
-                    : null,
-                onTap: enabled ? () => _runAction(() => action(!value)) : null,
-                iconSize: 32,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 8,
-                ),
-                radius: AppCorner.md,
-              );
-              return Column(
-                spacing: 6,
-                children: [
-                  toggle(
-                    glyph: AppGlyphs.wifi,
-                    title: localizations.hotspotWifiTethering,
-                    value: wifi,
-                    enabled: ready,
-                    action: (value) async {
-                      await hotspotManager.setSystemTetheringEnabled(
-                        'wifi',
-                        value,
-                      );
-                    },
-                  ),
-                  toggle(
-                    glyph: AppGlyphs.link,
-                    title: localizations.hotspotUsbTethering,
-                    value: usb,
-                    enabled: ready && !mac,
-                    action: (value) async {
-                      await hotspotManager.setSystemTetheringEnabled(
-                        'usb',
-                        value,
-                      );
-                    },
-                  ),
-                  toggle(
-                    glyph: AppGlyphs.connections,
-                    title: localizations.hotspotMacWiredMode,
-                    value: mac,
-                    enabled: ready && (mac || (macSupported && !usb)),
-                    action: hotspotManager.setMacWiredMode,
-                  ),
-                ],
-              );
-            },
+          Column(
+            spacing: 6,
+            children: [
+              toggle(
+                glyph: AppGlyphs.wifi,
+                title: localizations.hotspotWifiTethering,
+                value: wifi,
+                enabled: ready,
+                action: (value) async {
+                  await hotspotManager.setSystemTetheringEnabled(
+                    'wifi',
+                    value,
+                  );
+                },
+              ),
+              toggle(
+                glyph: AppGlyphs.link,
+                title: localizations.hotspotUsbTethering,
+                value: usb,
+                enabled: ready && !mac,
+                action: (value) async {
+                  await hotspotManager.setSystemTetheringEnabled(
+                    'usb',
+                    value,
+                  );
+                },
+              ),
+              toggle(
+                glyph: AppGlyphs.connections,
+                title: localizations.hotspotMacWiredMode,
+                value: mac,
+                enabled: ready && (mac || (macSupported && !usb)),
+                action: hotspotManager.setMacWiredMode,
+              ),
+            ],
           ),
         ],
       ),

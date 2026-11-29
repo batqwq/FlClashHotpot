@@ -628,22 +628,83 @@ class HotspotManager {
   HotspotHost _host = system.isAndroid
       ? const AndroidHotspotHost()
       : const _UnsupportedHotspotHost();
+  HotspotSnapshot? _lastQuickSnapshot;
+  StreamController<HotspotSnapshot>? _quickStateController;
+  StreamSubscription<HotspotSnapshot>? _quickStateSubscription;
 
   @visibleForTesting
   void resetForTesting(HotspotHost host) {
+    _stopQuickState();
+    _lastQuickSnapshot = null;
     _host = host;
   }
 
   bool get isSupported => _host.isSupported;
 
-  Future<HotspotSnapshot> getState() => _host.getState();
+  HotspotSnapshot? get lastQuickSnapshot => _lastQuickSnapshot;
+
+  Future<HotspotSnapshot> getState() async {
+    final snapshot = await _host.getState();
+    if (snapshot.supported) {
+      _lastQuickSnapshot = snapshot;
+    }
+    return snapshot;
+  }
 
   Stream<HotspotSnapshot> watchState() => _host.watchState();
 
-  Stream<HotspotSnapshot> watchQuickState() => switch (_host) {
+  Stream<HotspotSnapshot> watchQuickState() {
+    final controller = _quickStateController ??=
+        StreamController<HotspotSnapshot>.broadcast(
+          onListen: _startQuickState,
+          onCancel: _stopQuickState,
+        );
+    return controller.stream;
+  }
+
+  Stream<HotspotSnapshot> _rawQuickState() => switch (_host) {
     final AndroidHotspotHost host => host.watchQuickState(),
     final host => host.watchState(),
   };
+
+  void _startQuickState() {
+    if (_quickStateSubscription != null) {
+      return;
+    }
+    _quickStateSubscription = _rawQuickState().listen(
+      (snapshot) {
+        _lastQuickSnapshot = snapshot;
+        _quickStateController?.add(snapshot);
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        final controller = _quickStateController;
+        _quickStateController = null;
+        final subscription = _quickStateSubscription;
+        _quickStateSubscription = null;
+        if (subscription != null) {
+          unawaited(subscription.cancel());
+        }
+        if (controller != null && !controller.isClosed) {
+          controller.addError(error, stackTrace);
+          unawaited(controller.close());
+        }
+      },
+      onDone: _stopQuickState,
+    );
+  }
+
+  void _stopQuickState() {
+    final subscription = _quickStateSubscription;
+    _quickStateSubscription = null;
+    if (subscription != null) {
+      unawaited(subscription.cancel());
+    }
+    final controller = _quickStateController;
+    _quickStateController = null;
+    if (controller != null && !controller.isClosed) {
+      unawaited(controller.close());
+    }
+  }
 
   Stream<bool> watchAutoMatchCountryCode() => _host.watchAutoMatchCountryCode();
 

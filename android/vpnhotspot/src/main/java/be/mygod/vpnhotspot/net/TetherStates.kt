@@ -1,9 +1,12 @@
 package be.mygod.vpnhotspot.net
 
+import android.annotation.SuppressLint
 import android.content.IntentFilter
+import android.net.ConnectivityManager
 import android.net.TetheringManager
 import android.os.Build
 import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
 import be.mygod.vpnhotspot.App.Companion.app
 import be.mygod.vpnhotspot.util.Services
 import be.mygod.vpnhotspot.util.broadcastReceiver
@@ -15,12 +18,15 @@ import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import timber.log.Timber
 
@@ -37,24 +43,90 @@ data class TetherStates(
     companion object {
         private const val ACTION_TETHER_STATE_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"
 
-        val tetheredInterfaces: Flow<Set<String>> get() {
-            val updates: Flow<Set<String>> = if (Build.VERSION.SDK_INT >= 30) {
-                TetheringManagerCompat.eventFlow
-                    .filterIsInstance<TetheringManagerCompat.Event.TetheredInterfacesChanged>()
-                    .map { it.interfaces.filterNotNull().toSet() }
-            } else {
-                flow.map { it.tethered }
-            }
-            return updates.onStart {
-                val sticky = try {
-                    app.registerReceiver(null, IntentFilter(ACTION_TETHER_STATE_CHANGED))
-                } catch (e: SecurityException) {
-                    Timber.w(e)
-                    null
-                }
-                sticky?.getStringArrayListExtra("tetherArray")?.let { emit(it.filterNotNull().toSet()) }
+        private val getTetheredIfaces by lazy @SuppressLint("SoonBlockedPrivateApi") {
+            try {
+                ConnectivityManager::class.java.getDeclaredMethod("getTetheredIfaces")
+            } catch (e: Exception) {
+                Timber.w(e)
+                null
             }
         }
+
+        private fun readCurrentTetheredInterfaces(): Set<String>? {
+            val sticky = try {
+                app.registerReceiver(null, IntentFilter(ACTION_TETHER_STATE_CHANGED))
+            } catch (e: SecurityException) {
+                Timber.w(e)
+                null
+            }
+            sticky?.getStringArrayListExtra("tetherArray")?.let {
+                return it.filterNotNull().toSet()
+            }
+            return try {
+                (getTetheredIfaces?.invoke(Services.connectivity) as? Array<*>)
+                    ?.filterIsInstance<String>()
+                    ?.toSet()
+            } catch (e: Exception) {
+                Timber.w(e)
+                null
+            }
+        }
+
+        private fun broadcastTetheredInterfaces(): Flow<Set<String>> = channelFlow {
+            var registered = false
+            val receiver = broadcastReceiver { _, intent ->
+                intent.getStringArrayListExtra("tetherArray")?.let {
+                    trySend(it.filterNotNull().toSet())
+                }
+            }
+            try {
+                ContextCompat.registerReceiver(
+                    app,
+                    receiver,
+                    IntentFilter(ACTION_TETHER_STATE_CHANGED),
+                    ContextCompat.RECEIVER_EXPORTED,
+                )
+                registered = true
+            } catch (e: SecurityException) {
+                Timber.w(e)
+            }
+            awaitClose {
+                if (registered) app.ensureReceiverUnregistered(receiver)
+            }
+        }.buffer(Channel.UNLIMITED)
+
+        val tetheredInterfaces: Flow<Set<String>> get() = channelFlow {
+            var emitted = false
+            fun sendState(interfaces: Set<String>) {
+                emitted = true
+                trySend(interfaces)
+            }
+            readCurrentTetheredInterfaces()?.let(::sendState)
+            val fallbackJob = if (emitted) null else launch {
+                delay(500)
+                if (!emitted) sendState(emptySet())
+            }
+            try {
+                val updates: Flow<Set<String>> = if (Build.VERSION.SDK_INT >= 30) {
+                    TetheringManagerCompat.eventFlow
+                        .filterIsInstance<TetheringManagerCompat.Event.TetheredInterfacesChanged>()
+                        .map { it.interfaces.filterNotNull().toSet() }
+                        .catch { e ->
+                            Timber.w(e)
+                            if (!emitted) sendState(readCurrentTetheredInterfaces() ?: emptySet())
+                            emitAll(broadcastTetheredInterfaces())
+                        }
+                } else {
+                    flow.map { it.tethered }
+                }
+                updates.collect { interfaces ->
+                    fallbackJob?.cancel()
+                    sendState(interfaces)
+                }
+            } finally {
+                fallbackJob?.cancel()
+            }
+        }.distinctUntilChanged().buffer(Channel.UNLIMITED)
 
         /**
          * android-11.0.0_r1 public `TetheringEventCallback` does not expose local-only interfaces,
