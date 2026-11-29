@@ -52,7 +52,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -207,7 +206,7 @@ object HotspotController {
     }
 
     fun observeQuickState(): Flow<Snapshot> = combine(
-        TetherStates.flow.onStart { emit(TetherStates()) },
+        TetherStates.tetheredInterfaces,
         callbackFlow {
             val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
                 trySend(TetheringService.macWiredMode)
@@ -216,8 +215,8 @@ object HotspotController {
             trySend(TetheringService.macWiredMode)
             awaitClose { app.pref.unregisterOnSharedPreferenceChangeListener(listener) }
         },
-    ) { state, macWired ->
-        val types = state.tethered.mapTo(HashSet(), ::safeTetherType)
+    ) { tethered, macWired ->
+        val types = tethered.mapTo(HashSet(), ::safeTetherType)
         Snapshot(
             supported = true,
             macWiredMode = macWired,

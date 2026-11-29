@@ -223,7 +223,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('dashboard offers live Wi-Fi and USB hotspot shortcuts', (
+  testWidgets('dashboard uses live state for all hotspot switches', (
     tester,
   ) async {
     final host = _FakeHotspotHost(supported: true);
@@ -233,14 +233,26 @@ void main() {
     final usb = find.widgetWithText(DashboardSwitchRow, 'USB tethering');
     final mac = find.widgetWithText(DashboardSwitchRow, 'Mac USB sharing');
     expect(tester.widget<DashboardSwitchRow>(wifi).onChanged, isNull);
+    expect(tester.widget<DashboardSwitchRow>(usb).onChanged, isNull);
+    expect(tester.widget<DashboardSwitchRow>(mac).onChanged, isNull);
     expect(host.calls, isEmpty);
 
-    host.emit(const HotspotSnapshot(supported: true, ncmSupported: true));
+    host.emit(
+      const HotspotSnapshot(
+        supported: true,
+        systemHotspotActive: true,
+        ncmSupported: true,
+      ),
+    );
     await tester.pumpAndSettle();
+    expect(tester.widget<DashboardSwitchRow>(wifi).value, isTrue);
     await tester.tap(find.text('Wi-Fi hotspot'));
     await tester.pumpAndSettle();
-    expect(host.calls, contains('system:wifi:true'));
+    expect(host.calls, contains('system:wifi:false'));
 
+    await tester.tap(find.text('USB tethering'));
+    await tester.pumpAndSettle();
+    expect(host.calls, contains('system:usb:true'));
     await tester.tap(find.text('Mac USB sharing'));
     await tester.pumpAndSettle();
     expect(host.calls, contains('macWiredMode:true'));
