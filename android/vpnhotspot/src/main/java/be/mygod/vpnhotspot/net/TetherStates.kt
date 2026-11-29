@@ -18,7 +18,11 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
+import timber.log.Timber
 
 /**
  * Convenience class that reassembles TetherStates from [TetheringManagerCompat.eventFlow], backfilling
@@ -32,6 +36,25 @@ data class TetherStates(
 ) {
     companion object {
         private const val ACTION_TETHER_STATE_CHANGED = "android.net.conn.TETHER_STATE_CHANGED"
+
+        val tetheredInterfaces: Flow<Set<String>> get() {
+            val updates: Flow<Set<String>> = if (Build.VERSION.SDK_INT >= 30) {
+                TetheringManagerCompat.eventFlow
+                    .filterIsInstance<TetheringManagerCompat.Event.TetheredInterfacesChanged>()
+                    .map { it.interfaces.filterNotNull().toSet() }
+            } else {
+                flow.map { it.tethered }
+            }
+            return updates.onStart {
+                val sticky = try {
+                    app.registerReceiver(null, IntentFilter(ACTION_TETHER_STATE_CHANGED))
+                } catch (e: SecurityException) {
+                    Timber.w(e)
+                    null
+                }
+                sticky?.getStringArrayListExtra("tetherArray")?.let { emit(it.filterNotNull().toSet()) }
+            }
+        }
 
         /**
          * android-11.0.0_r1 public `TetheringEventCallback` does not expose local-only interfaces,
