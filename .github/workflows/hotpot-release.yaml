@@ -102,7 +102,9 @@ jobs:
       - name: Build Android arm64 APK
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-        run: flutter build apk --release --split-per-abi --target-platform android-arm64
+        run: |
+          flutter build apk --release --split-per-abi --target-platform android-arm64 \
+            --build-number "$(date -u +%Y%m%d%H)"
 
       - name: Prepare release metadata
         id: meta
