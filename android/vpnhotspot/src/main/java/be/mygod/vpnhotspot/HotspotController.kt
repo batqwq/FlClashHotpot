@@ -207,6 +207,7 @@ object HotspotController {
 
     fun observeQuickState(): Flow<Snapshot> = combine(
         TetherStates.tetheredInterfaces,
+        MacUsbMode.ncmGadgetActiveFlow,
         callbackFlow {
             val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
                 trySend(TetheringService.macWiredMode)
@@ -215,7 +216,7 @@ object HotspotController {
             trySend(TetheringService.macWiredMode)
             awaitClose { app.pref.unregisterOnSharedPreferenceChangeListener(listener) }
         },
-    ) { tethered, macWired ->
+    ) { tethered, _, macWired ->
         val types = tethered.mapTo(HashSet(), ::safeTetherType)
         Snapshot(
             supported = true,
@@ -238,6 +239,11 @@ object HotspotController {
             launch {
                 TetherStates.flow.collect {
                     tetherStates = it
+                    rebuildSnapshot()
+                }
+            }
+            launch {
+                MacUsbMode.ncmGadgetActiveFlow.collect {
                     rebuildSnapshot()
                 }
             }
@@ -597,22 +603,22 @@ object HotspotController {
     suspend fun setMacWiredMode(context: Context, enabled: Boolean) = macUsbMutex.withLock {
         val tethered = TetherStates.flow.first().tethered
         val ncmActive = tethered.any { MacUsbMode.tetherType(it) == TetherType.NCM }
-        if (!enabled && MacUsbMode.hasOverride && Build.VERSION.SDK_INT >= 30) {
-            MacUsbMode.stop()
-        } else if (enabled && MacUsbMode.active) {
-            return@withLock
-        } else if (Build.VERSION.SDK_INT >= 30 && (ncmActive || TetherType.supportsNcmTethering)) {
-            if (!(enabled && ncmActive) &&
-                !requestSystemTethering(context, TetheringManagerCompat.TETHERING_NCM, enabled)
-            ) return@withLock
-        } else if (enabled && Build.VERSION.SDK_INT >= 34) {
-            if (MacUsbMode.hasOverride) MacUsbMode.restore()
-            check(tethered.none { TetherType.ofInterface(it) == TetherType.USB }) {
-                "Turn off regular USB tethering before enabling Mac USB sharing"
+        when {
+            !enabled && MacUsbMode.hasOverride && Build.VERSION.SDK_INT >= 30 -> MacUsbMode.stop()
+            enabled && MacUsbMode.active -> { }
+            Build.VERSION.SDK_INT >= 30 && (ncmActive || TetherType.supportsNcmTethering) -> {
+                if (!(enabled && ncmActive) &&
+                    !requestSystemTethering(context, TetheringManagerCompat.TETHERING_NCM, enabled)
+                ) return@withLock
             }
-            MacUsbMode.start()
-        } else if (enabled) {
-            throw UnsupportedOperationException("USB NCM tethering is unavailable")
+            enabled && Build.VERSION.SDK_INT >= 34 -> {
+                if (MacUsbMode.hasOverride) MacUsbMode.restore()
+                check(tethered.none { TetherType.ofInterface(it) == TetherType.USB }) {
+                    "Turn off regular USB tethering before enabling Mac USB sharing"
+                }
+                MacUsbMode.start()
+            }
+            enabled -> throw UnsupportedOperationException("USB NCM tethering is unavailable")
         }
         try {
             context.startForegroundService(
@@ -633,6 +639,12 @@ object HotspotController {
 
     private suspend fun recoverMacUsbOverride() = macUsbMutex.withLock {
         if (!MacUsbMode.hasOverride || MacUsbMode.active) return@withLock
+        val tethered = TetherStates.tetheredInterfaces.first()
+        val ncmTetherActive = tethered.any { safeTetherType(it) == TetherType.NCM }
+        if (!MacUsbMode.shouldRecoverOverride(MacUsbMode.hasOverride, MacUsbMode.active, ncmTetherActive)) {
+            MacUsbMode.markActive()
+            return@withLock
+        }
         try {
             MacUsbMode.restore()
             TetheringService.clearMacWiredMode()

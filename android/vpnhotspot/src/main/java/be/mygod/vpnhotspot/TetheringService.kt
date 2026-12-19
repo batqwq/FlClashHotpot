@@ -24,6 +24,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.map
@@ -113,7 +114,10 @@ class TetheringService : NetlinkNeighbourMonitoringService() {
                     }
                 }
         }
-        TetherStates.flow.map { it.tethered }.distinctUntilChanged().collect { tetheredInterfaces ->
+        combine(
+            TetherStates.flow.map { it.tethered }.distinctUntilChanged(),
+            MacUsbMode.ncmGadgetActiveFlow,
+        ) { tetheredInterfaces, _ -> tetheredInterfaces }.collect { tetheredInterfaces ->
             downstreamsMutex.withLock {
                 tetheredIfaces = tetheredInterfaces
                 reconcileDownstreamsLocked()
