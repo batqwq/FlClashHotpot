@@ -482,24 +482,13 @@ impl Runtime {
             IptablesTarget::Ipv4,
             "nat",
             "vpnhotspot_dns_nat",
-            vec![
-                "-i".into(),
-                config.downstream.clone(),
-                "-p".into(),
-                protocol.into(),
-                "-m".into(),
-                "mac".into(),
-                "--mac-source".into(),
-                mac_string(&mac),
-                "-d".into(),
-                self.downstream_ipv4.address.to_string(),
-                "--dport".into(),
-                "53".into(),
-                "-j".into(),
-                "DNAT".into(),
-                "--to-destination".into(),
-                format!(":{port}"),
-            ],
+            dns_nat_rule_args(
+                &config.downstream,
+                &mac_string(&mac),
+                protocol,
+                self.downstream_ipv4.address,
+                port,
+            ),
         )
     }
 
@@ -518,27 +507,12 @@ impl Runtime {
         protocol: &str,
         port: u16,
     ) -> [IptablesRule; 2] {
-        let mut allow_args = [
-            "-i".to_owned(),
-            config.downstream.clone(),
-            "-p".to_owned(),
-            protocol.to_owned(),
-            "-d".to_owned(),
-            self.downstream_ipv4.address.to_string(),
-            "--dport".to_owned(),
-            port.to_string(),
-        ]
-        .to_vec();
-        allow_args.extend([
-            "-m".to_owned(),
-            "conntrack".to_owned(),
-            "--ctorigdst".to_owned(),
-            self.downstream_ipv4.address.to_string(),
-            "--ctorigdstport".to_owned(),
-            "53".to_owned(),
-            "-j".to_owned(),
-            "RETURN".to_owned(),
-        ]);
+        let allow_args = dns_guard_allow_args(
+            &config.downstream,
+            protocol,
+            self.downstream_ipv4.address,
+            port,
+        );
         let reject_args = [
             "-p".to_owned(),
             protocol.to_owned(),
@@ -793,4 +767,114 @@ fn host_subnet(downstream_ipv4: DownstreamIpv4) -> String {
     let subnet = Ipv4Inet::new(downstream_ipv4.address, downstream_ipv4.prefix_len)
         .expect("downstream IPv4 prefix length must be <= 32");
     format!("{}/{}", subnet.first_address(), subnet.network_length())
+}
+
+fn dns_nat_rule_args(
+    downstream: &str,
+    mac: &str,
+    protocol: &str,
+    downstream_ipv4: Ipv4Addr,
+    port: u16,
+) -> Vec<String> {
+    vec![
+        "-i".into(),
+        downstream.to_owned(),
+        "-p".into(),
+        protocol.to_owned(),
+        "-m".into(),
+        "mac".into(),
+        "--mac-source".into(),
+        mac.to_owned(),
+        "--dport".into(),
+        "53".into(),
+        "-j".into(),
+        "DNAT".into(),
+        "--to-destination".into(),
+        format!("{downstream_ipv4}:{port}"),
+    ]
+}
+
+fn dns_guard_allow_args(
+    downstream: &str,
+    protocol: &str,
+    downstream_ipv4: Ipv4Addr,
+    port: u16,
+) -> Vec<String> {
+    vec![
+        "-i".into(),
+        downstream.to_owned(),
+        "-p".into(),
+        protocol.to_owned(),
+        "-d".into(),
+        downstream_ipv4.to_string(),
+        "--dport".into(),
+        port.to_string(),
+        "-m".into(),
+        "conntrack".into(),
+        "--ctorigdstport".into(),
+        "53".into(),
+        "-j".into(),
+        "RETURN".into(),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dns_nat_rule_redirects_any_port_53_destination_to_downstream_listener() {
+        let args = dns_nat_rule_args(
+            "usb0",
+            "0a:5e:a8:80:77:62",
+            "udp",
+            Ipv4Addr::new(192, 168, 169, 72),
+            41574,
+        );
+        assert!(!args.iter().any(|arg| arg == "-d"));
+        assert_eq!(
+            args,
+            vec![
+                "-i",
+                "usb0",
+                "-p",
+                "udp",
+                "-m",
+                "mac",
+                "--mac-source",
+                "0a:5e:a8:80:77:62",
+                "--dport",
+                "53",
+                "-j",
+                "DNAT",
+                "--to-destination",
+                "192.168.169.72:41574",
+            ]
+        );
+    }
+
+    #[test]
+    fn dns_guard_allow_matches_any_original_dns_destination_on_port_53() {
+        let args = dns_guard_allow_args("usb0", "tcp", Ipv4Addr::new(192, 168, 169, 72), 40991);
+        assert!(!args.iter().any(|arg| arg == "--ctorigdst"));
+        assert_eq!(
+            args,
+            vec![
+                "-i",
+                "usb0",
+                "-p",
+                "tcp",
+                "-d",
+                "192.168.169.72",
+                "--dport",
+                "40991",
+                "-m",
+                "conntrack",
+                "--ctorigdstport",
+                "53",
+                "-j",
+                "RETURN",
+            ]
+        );
+    }
 }
