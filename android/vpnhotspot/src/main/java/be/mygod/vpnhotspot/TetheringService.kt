@@ -94,6 +94,7 @@ class TetheringService : NetlinkNeighbourMonitoringService() {
      */
     private val downstreamsMutex = Mutex()
     private var tetherStatesJob: Job? = null
+    private var macUsbAutoStartJob: Job? = null
     private var tetheredIfaces: Set<String>? = null
     private var restored = false
     private var handledStartId = 0
@@ -116,12 +117,30 @@ class TetheringService : NetlinkNeighbourMonitoringService() {
         }
         combine(
             TetherStates.flow.map { it.tethered }.distinctUntilChanged(),
-            MacUsbMode.ncmGadgetActiveFlow,
-        ) { tetheredInterfaces, _ -> tetheredInterfaces }.collect { tetheredInterfaces ->
+            MacUsbMode.usbGadgetStateFlow,
+        ) { tetheredInterfaces, usbState -> tetheredInterfaces to usbState }.collect { (tetheredInterfaces, usbState) ->
             downstreamsMutex.withLock {
                 tetheredIfaces = tetheredInterfaces
                 reconcileDownstreamsLocked()
                 onDownstreamsChangedLocked()
+            }
+            val macWired = macWiredMode
+            if (!macWired) {
+                macUsbAutoStartJob?.cancel()
+                macUsbAutoStartJob = null
+                MacUsbMode.resetAutoStart()
+                return@collect
+            }
+            val ncmActive = tetheredInterfaces.any { isMacTetherInterface(it) }
+            val usbActive = tetheredInterfaces.any { MacUsbMode.tetherType(it) == TetherType.USB }
+            if (macUsbAutoStartJob?.isActive != true) {
+                if (MacUsbMode.shouldAutoStart(macWired, usbState, ncmActive, usbActive)) {
+                    macUsbAutoStartJob = launch(Dispatchers.Default) {
+                        HotspotController.ensureMacWiredTethering()
+                    }
+                }
+            } else if (usbState.ncm || ncmActive) {
+                MacUsbMode.resetAutoStart()
             }
         }
     }
@@ -215,8 +234,16 @@ class TetheringService : NetlinkNeighbourMonitoringService() {
             if (intent.hasExtra(EXTRA_ALWAYS_SHARE_ALL)) app.pref.edit {
                 putBoolean(KEY_ALWAYS_SHARE_ALL, intent.getBooleanExtra(EXTRA_ALWAYS_SHARE_ALL, false))
             }
-            if (intent.hasExtra(EXTRA_MAC_WIRED_MODE)) app.pref.edit {
-                putBoolean(KEY_MAC_WIRED_MODE, intent.getBooleanExtra(EXTRA_MAC_WIRED_MODE, false))
+            if (intent.hasExtra(EXTRA_MAC_WIRED_MODE)) {
+                val enabled = intent.getBooleanExtra(EXTRA_MAC_WIRED_MODE, false)
+                app.pref.edit {
+                    putBoolean(KEY_MAC_WIRED_MODE, enabled)
+                }
+                if (!enabled) {
+                    macUsbAutoStartJob?.cancel()
+                    macUsbAutoStartJob = null
+                    MacUsbMode.resetAutoStart()
+                }
             }
             for (iface in intent.getStringArrayExtra(EXTRA_ADD_INTERFACES) ?: emptyArray()) {
                 val downstream = downstreams.compute(iface) { _, current ->
@@ -252,10 +279,12 @@ class TetheringService : NetlinkNeighbourMonitoringService() {
                 val oldDownstreams = downstreams
                 downstreams = MutableScatterMap()
                 oldDownstreams.forEachValue { it.stop() }    // force clean to prevent leakage
-                try {
-                    HotspotController.stopMacUsbOverride()
-                } catch (e: Exception) {
-                    Timber.w(e)
+                if (!macWiredMode) {
+                    try {
+                        HotspotController.stopMacUsbOverride()
+                    } catch (e: Exception) {
+                        Timber.w(e)
+                    }
                 }
                 cancel()
             }
@@ -264,6 +293,8 @@ class TetheringService : NetlinkNeighbourMonitoringService() {
     }
 
     private fun unregisterReceiver() {
+        macUsbAutoStartJob?.cancel()
+        macUsbAutoStartJob = null
         tetherStatesJob?.cancel()
         tetherStatesJob = null
         tetheredIfaces = null

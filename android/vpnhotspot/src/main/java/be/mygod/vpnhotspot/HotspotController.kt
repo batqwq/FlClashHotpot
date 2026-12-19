@@ -451,10 +451,17 @@ object HotspotController {
     fun restoreAlwaysSharedInterfaces(activity: Activity) {
         scope.launch(Dispatchers.Main) {
             recoverMacUsbOverride()
-            val config = BootReceiver.tetheringConfig() ?: return@launch
-            if (config.monitored.isEmpty() || activity.isFinishing || activity.isDestroyed) return@launch
+            val config = BootReceiver.tetheringConfig()
+            val shouldStart = config?.monitored?.isNotEmpty() == true ||
+                TetheringService.alwaysShareAll ||
+                TetheringService.macWiredMode
+            if (!shouldStart || activity.isFinishing || activity.isDestroyed) return@launch
             try {
-                config.start(activity)
+                if (config != null) {
+                    config.start(activity)
+                } else {
+                    activity.startForegroundService(Intent(activity, TetheringService::class.java))
+                }
             } catch (e: IllegalStateException) {
                 Timber.w(e)
             }
@@ -605,14 +612,16 @@ object HotspotController {
         val ncmActive = tethered.any { MacUsbMode.tetherType(it) == TetherType.NCM }
         when {
             !enabled && MacUsbMode.hasOverride && Build.VERSION.SDK_INT >= 30 -> MacUsbMode.stop()
-            enabled && MacUsbMode.active -> { }
+            enabled && MacUsbMode.active && ncmActive -> { }
             Build.VERSION.SDK_INT >= 30 && (ncmActive || TetherType.supportsNcmTethering) -> {
-                if (!(enabled && ncmActive) &&
-                    !requestSystemTethering(context, TetheringManagerCompat.TETHERING_NCM, enabled)
-                ) return@withLock
+                if (!(enabled && ncmActive)) {
+                    if (enabled && MacUsbMode.usbGadgetState.connected) MacUsbMode.noteStartAttempt()
+                    if (!requestSystemTethering(context, TetheringManagerCompat.TETHERING_NCM, enabled)) {
+                        return@withLock
+                    }
+                }
             }
             enabled && Build.VERSION.SDK_INT >= 34 -> {
-                if (MacUsbMode.hasOverride) MacUsbMode.restore()
                 check(tethered.none { TetherType.ofInterface(it) == TetherType.USB }) {
                     "Turn off regular USB tethering before enabling Mac USB sharing"
                 }
@@ -637,12 +646,46 @@ object HotspotController {
         }
     }
 
+    internal suspend fun ensureMacWiredTethering() = macUsbMutex.withLock {
+        if (!TetheringService.macWiredMode) return@withLock
+        val usbState = MacUsbMode.usbGadgetState
+        if (!usbState.connected || !usbState.configured || usbState.ncm || usbState.hasConflictingFunction) {
+            return@withLock
+        }
+        val tethered = TetherStates.tetheredInterfaces.first()
+        if (tethered.any {
+                val type = safeTetherType(it)
+                type == TetherType.NCM || type == TetherType.USB
+            }
+        ) return@withLock
+        try {
+            when {
+                Build.VERSION.SDK_INT >= 30 && TetherType.supportsNcmTethering -> {
+                    TetheringManagerCompat.startTethering(TetheringManagerCompat.TETHERING_NCM, false)
+                }
+                Build.VERSION.SDK_INT >= 34 -> {
+                    MacUsbMode.start(showProvisioningUi = false, restoreOnFailure = false)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.w(e)
+        }
+    }
+
     private suspend fun recoverMacUsbOverride() = macUsbMutex.withLock {
         if (!MacUsbMode.hasOverride || MacUsbMode.active) return@withLock
         val tethered = TetherStates.tetheredInterfaces.first()
         val ncmTetherActive = tethered.any { safeTetherType(it) == TetherType.NCM }
-        if (!MacUsbMode.shouldRecoverOverride(MacUsbMode.hasOverride, MacUsbMode.active, ncmTetherActive)) {
-            MacUsbMode.markActive()
+        if (!MacUsbMode.shouldRecoverOverride(
+                MacUsbMode.hasOverride,
+                MacUsbMode.active,
+                ncmTetherActive,
+                TetheringService.macWiredMode,
+            )
+        ) {
+            if (ncmTetherActive) MacUsbMode.markActive()
             return@withLock
         }
         try {
