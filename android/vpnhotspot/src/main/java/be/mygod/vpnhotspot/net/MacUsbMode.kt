@@ -73,14 +73,18 @@ internal object MacUsbMode {
         active = true
     }
 
-    internal fun resolveTetherType(systemType: TetherType, overrideActive: Boolean, ncmActive: Boolean): TetherType =
-        if (systemType == TetherType.USB && overrideActive && ncmActive) TetherType.NCM else systemType
+    internal fun shouldPromoteUsbToNcm(overrideActive: Boolean, ncmActive: Boolean) =
+        overrideActive && ncmActive
 
     internal fun shouldRecoverOverride(hasOverride: Boolean, active: Boolean, ncmTetherActive: Boolean) =
         hasOverride && !active && !ncmTetherActive
 
-    fun tetherType(iface: String): TetherType =
-        resolveTetherType(TetherType.ofInterface(iface), active || hasOverride, ncmGadgetActive)
+    fun tetherType(iface: String): TetherType {
+        val systemType = TetherType.ofInterface(iface)
+        return if (systemType == TetherType.USB && shouldPromoteUsbToNcm(active || hasOverride, ncmGadgetActive)) {
+            TetherType.NCM
+        } else systemType
+    }
 
     @RequiresApi(30)
     suspend fun start() = withContext(Dispatchers.IO) {
